@@ -156,67 +156,60 @@ namespace DS4Updater
             }
         }
 
-        private void StartAppArchiveDownload(Uri url, string outputUpdatePath)
+        private void StartAppArchiveDownload(Uri url, string destination)
         {
             Task.Run(async () =>
             {
                 try
                 {
-                    bool success = false;
-                    using (var downloadStream = new FileStream(outputUpdatePath, FileMode.CreateNew))
-                    {
-                        using HttpResponseMessage response = await wc.GetAsync(url, HttpCompletionOption.ResponseHeadersRead);
-                        long contentLen = response.Content.Headers.ContentLength ?? 0;
-                        using (var contentStream = await response.Content.ReadAsStreamAsync())
-                        {
-                            byte[] buffer = new byte[16384];
-                            int bytesRead = 0;
-                            long totalBytesRead = 0;
-                            while ((bytesRead = await contentStream.ReadAsync(buffer, 0, buffer.Length).ConfigureAwait(false)) != 0)
-                            {
-                                await downloadStream.WriteAsync(buffer, 0, bytesRead).ConfigureAwait(false);
-                                totalBytesRead += bytesRead;
-                                Application.Current.Dispatcher.BeginInvoke(() =>
-                                {
-                                    wc_DownloadProgressChanged(new CopyProgress(totalBytesRead, contentLen));
-                                });
-                            }
-
-                            if (downloadStream.CanSeek) downloadStream.Position = 0;
-                        }
-
-                        success = response.IsSuccessStatusCode;
-                        response.EnsureSuccessStatusCode();
-                    }
-
-                    if (success)
-                    {
-                        Application.Current.Dispatcher.BeginInvoke(() =>
-                        {
-                            wc_DownloadFileCompleted();
-                        });
-                    }
-                    else
-                    {
-                        Application.Current.Dispatcher.Invoke(() =>
-                        {
-                            label1.Content = "Could not download update";
-                        });
-                    }
-
-                    //wc.DownloadFileAsync(url, outputUpdatePath);
+                    await DownloadZipAsync(url, destination);
+                    Application.Current.Dispatcher.Invoke(() => wc_DownloadFileCompleted());
                 }
-                catch (HttpRequestException)
+                catch (Exception e)
                 {
                     Application.Current.Dispatcher.Invoke(() =>
                     {
-                        label1.Content = "Could not download update";
+                        label1.Content = e.Message;
+                        btnOpenDS4.IsEnabled = true;
                     });
                 }
-                catch (Exception e) { label1.Content = e.Message; }
-                //wc.DownloadFileCompleted += wc_DownloadFileCompleted;
-                //wc.DownloadProgressChanged += wc_DownloadProgressChanged;
             });
+        }
+
+        private async Task DownloadZipAsync(Uri url, string destination)
+        {
+            string partial = destination + ".part";
+            try
+            {
+                using (var response = await wc.GetAsync(url, HttpCompletionOption.ResponseHeadersRead))
+                {
+                    response.EnsureSuccessStatusCode();
+                    long total = response.Content.Headers.ContentLength ?? 0;
+                    long done = 0;
+
+                    using var input = await response.Content.ReadAsStreamAsync();
+                    using var output = new FileStream(partial, FileMode.Create);
+                    byte[] buffer = new byte[16384];
+                    int read;
+                    while ((read = await input.ReadAsync(buffer, 0, buffer.Length)) != 0)
+                    {
+                        await output.WriteAsync(buffer, 0, read);
+                        done += read;
+                        long copied = done;
+                        _ = Application.Current.Dispatcher.BeginInvoke((Action)(() =>
+                            wc_DownloadProgressChanged(new CopyProgress(copied, total))));
+                    }
+                }
+
+                // Se lo zip è troncato o corrotto, qui parte un'eccezione
+                using (ZipFile.OpenRead(partial)) { }
+
+                File.Move(partial, destination, true);
+            }
+            finally
+            {
+                if (File.Exists(partial)) File.Delete(partial);
+            }
         }
 
         private void StartVersionFileDownload()
@@ -238,7 +231,7 @@ namespace DS4Updater
                     if (success)
                     {
                         string verPath = Path.Combine(exepath, "version.txt");
-                        using (FileStream fs = new FileStream(verPath, FileMode.CreateNew))
+                        using (FileStream fs = new FileStream(verPath, FileMode.Create))
                         {
                             await response.Content.CopyToAsync(fs);
                         }
@@ -277,56 +270,7 @@ namespace DS4Updater
                 sw.Start();
                 outputUpdatePath = Path.Combine(updatesFolder, $"DS4Windows_{newversion}_{arch}.zip");
 
-                //wc.DownloadFileAsync(url, outputUpdatePath);
-                //Task.Run(async () =>
-                Func<Task> currentTask = async () =>
-                {
-                    try
-                    {
-                        bool success = false;
-                        using (var downloadStream = new FileStream(outputUpdatePath, FileMode.CreateNew))
-                        {
-                            using HttpResponseMessage response =
-                                await wc.GetAsync(url, HttpCompletionOption.ResponseHeadersRead);
-                            long contentLen = response.Content.Headers.ContentLength ?? 0;
-                            using (var contentStream = await response.Content.ReadAsStreamAsync())
-                            {
-                                byte[] buffer = new byte[16384];
-                                int bytesRead = 0;
-                                long totalBytesRead = 0;
-                                while ((bytesRead = await contentStream.ReadAsync(buffer, 0, buffer.Length)
-                                           .ConfigureAwait(false)) != 0)
-                                {
-                                    await downloadStream.WriteAsync(buffer, 0, bytesRead).ConfigureAwait(false);
-                                    totalBytesRead += bytesRead;
-                                    Application.Current.Dispatcher.BeginInvoke(() =>
-                                    {
-                                        wc_DownloadProgressChanged(
-                                            new CopyProgress(totalBytesRead, contentLen));
-                                    });
-                                }
-
-                                if (downloadStream.CanSeek) downloadStream.Position = 0;
-                            }
-
-                            success = response.IsSuccessStatusCode;
-                            response.EnsureSuccessStatusCode();
-                        }
-
-                        if (success)
-                        {
-                            Application.Current.Dispatcher.BeginInvoke(() => { wc_DownloadFileCompleted(); });
-                        }
-                    }
-                    catch (Exception ec)
-                    {
-                        Application.Current.Dispatcher.BeginInvoke(() => { label1.Content = ec.Message; });
-                    }
-                    //});
-                };
-                currentTask?.Invoke();
-                //wc.DownloadFileCompleted += wc_DownloadFileCompleted;
-                //wc.DownloadProgressChanged += wc_DownloadProgressChanged;
+                StartAppArchiveDownload(url, outputUpdatePath);
             }
             else
             {
@@ -357,7 +301,7 @@ namespace DS4Updater
                 }
                 else
                 {
-                    btnOpenDS4.IsEnabled = true;
+                    Application.Current.Dispatcher.Invoke(() => btnOpenDS4.IsEnabled = true);
                 }
             }
         }
@@ -397,7 +341,7 @@ namespace DS4Updater
         }
 
         //private void wc_DownloadFileCompleted(object sender, AsyncCompletedEventArgs e)
-        private async void wc_DownloadFileCompleted()
+        private void wc_DownloadFileCompleted()
         {
             sw.Reset();
             string lang = CultureInfo.CurrentCulture.ToString();
@@ -644,30 +588,6 @@ namespace DS4Updater
                 {
                     btnOpenDS4.IsEnabled = true;
                 }
-            }
-            else if (!backup)
-            {
-                Uri url = new Uri($"https://github.com/PredestinatoNew/DS4Windows/releases/download/v{newversion}/DS4Windows_{newversion}_{arch}.zip");
-
-                sw.Start();
-                outputUpdatePath = Path.Combine(updatesFolder, $"DS4Windows_{newversion}_{arch}.zip");
-                try
-                {
-                    bool success = false;
-                    using (var downloadStream = new FileStream(outputUpdatePath, FileMode.CreateNew))
-                    {
-                        using HttpResponseMessage response = await wc.GetAsync(url);
-                        response.EnsureSuccessStatusCode();
-                        success = response.IsSuccessStatusCode;
-                        if (success)
-                        {
-                            await response.Content.CopyToAsync(downloadStream);
-                        }
-                    }
-                    //wc.DownloadFileAsync(url, outputUpdatePath);
-                }
-                catch (Exception ex) { label1.Content = ex.Message; }
-                backup = true;
             }
             else
             {
