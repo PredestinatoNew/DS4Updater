@@ -9,6 +9,9 @@ jobs:
   release:
     runs-on: windows-latest
 
+    permissions:
+      contents: write
+
     steps:
     - name: Checkout repository
       uses: actions/checkout@v4
@@ -18,27 +21,27 @@ jobs:
       with:
         dotnet-version: 11.0.x
 
-    - name: Restore dependencies
-      run: dotnet restore DS4Updater.sln
-
-    - name: Build x64 Release
-      run: dotnet publish Updater2/DS4Updater.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o publish/x64
-
-    - name: Build x86 Release
-      run: dotnet publish Updater2/DS4Updater.csproj -c Release -r win-x86 --self-contained true -p:PublishSingleFile=true -o publish/x86
-
-    - name: Create ZIP Archives
+    - name: Get version from tag
       shell: pwsh
       run: |
-        Compress-Archive -Path publish/x64/* -DestinationPath DS4Updater-x64.zip
-        Compress-Archive -Path publish/x86/* -DestinationPath DS4Updater-x86.zip
+        "VERSION=$($env:GITHUB_REF_NAME.TrimStart('v'))" >> $env:GITHUB_ENV
+
+    - name: Build x64 Release
+      run: dotnet publish Updater2/DS4Updater.csproj -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:Version=${{ env.VERSION }} -p:FileVersion=${{ env.VERSION }} -o publish/x64
+
+    - name: Build x86 Release
+      run: dotnet publish Updater2/DS4Updater.csproj -c Release -r win-x86 --self-contained false -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:Version=${{ env.VERSION }} -p:FileVersion=${{ env.VERSION }} -o publish/x86
+
+    - name: Prepare executables
+      shell: pwsh
+      run: |
+        New-Item -ItemType Directory -Force out | Out-Null
+        Copy-Item publish/x64/DS4Updater.exe out/DS4Updater.exe
+        Copy-Item publish/x86/DS4Updater.exe out/DS4Updater_x86.exe
 
     - name: Create GitHub Release
-      uses: softprops/action-gh-release@v1
+      uses: softprops/action-gh-release@v2
       with:
-        files: |
-          DS4Updater-x64.zip
-          DS4Updater-x86.zip
+        fail_on_unmatched_files: true
+        files: out/*.exe
         generate_release_notes: true
-      env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
